@@ -2,8 +2,8 @@ param([ValidateSet('software', 'rtl', 'all', 'demo', 'emit', 'evaluation', 'prec
 
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path -Parent $PSScriptRoot
-$software = 'testOnly tensorgauge.fp4.E2M1Spec tensorgauge.fp4.FP4GemmReferenceSpec tensorgauge.fp4.FP4ElaborationSpec tensorgauge.fp4.FP4GemmEvaluationSpec tensorgauge.fp4.FP4DotAddReferenceSpec tensorgauge.fp4.FP4DotAddStudySpec'
-$rtl = 'testOnly tensorgauge.fp4.FP4RTLSpec tensorgauge.fp4.FP4GemmRTLSpec tensorgauge.fp4.FP4GemmEvaluationRTLSpec tensorgauge.fp4.FP4DotAddRTLSpec'
+$software = 'testOnly tensorgauge.fp4.E2M1Spec tensorgauge.fp4.FP4GemmReferenceSpec tensorgauge.fp4.FP4ElaborationSpec tensorgauge.fp4.FP4GemmEvaluationSpec tensorgauge.fp4.FP4DotAddReferenceSpec tensorgauge.fp4.FP4DotAddStudySpec tensorgauge.fp4.FP4SeparatedDotAddSpec'
+$rtl = 'testOnly tensorgauge.fp4.FP4RTLSpec tensorgauge.fp4.FP4GemmRTLSpec tensorgauge.fp4.FP4GemmEvaluationRTLSpec tensorgauge.fp4.FP4DotAddRTLSpec tensorgauge.fp4.FP4SeparatedDotAddRTLSpec'
 $tasks = switch ($Mode) {
     'software' { @($software) }
     'rtl' { @($rtl) }

@@ -3,8 +3,8 @@ set -euo pipefail
 
 task_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 mode="${1:-software}"
-software='testOnly tensorgauge.fp4.E2M1Spec tensorgauge.fp4.FP4GemmReferenceSpec tensorgauge.fp4.FP4ElaborationSpec tensorgauge.fp4.FP4GemmEvaluationSpec tensorgauge.fp4.FP4DotAddReferenceSpec tensorgauge.fp4.FP4DotAddStudySpec'
-rtl='testOnly tensorgauge.fp4.FP4RTLSpec tensorgauge.fp4.FP4GemmRTLSpec tensorgauge.fp4.FP4GemmEvaluationRTLSpec tensorgauge.fp4.FP4DotAddRTLSpec'
+software='testOnly tensorgauge.fp4.E2M1Spec tensorgauge.fp4.FP4GemmReferenceSpec tensorgauge.fp4.FP4ElaborationSpec tensorgauge.fp4.FP4GemmEvaluationSpec tensorgauge.fp4.FP4DotAddReferenceSpec tensorgauge.fp4.FP4DotAddStudySpec tensorgauge.fp4.FP4SeparatedDotAddSpec'
+rtl='testOnly tensorgauge.fp4.FP4RTLSpec tensorgauge.fp4.FP4GemmRTLSpec tensorgauge.fp4.FP4GemmEvaluationRTLSpec tensorgauge.fp4.FP4DotAddRTLSpec tensorgauge.fp4.FP4SeparatedDotAddRTLSpec'
 case "$mode" in
   software) tasks=("$software") ;;
   rtl) tasks=("$rtl") ;;
