@@ -4,7 +4,7 @@ import torch
 from torch import nn
 
 from .fp4 import _check_frac_bits, _check_group_size, float_to_bits, quantize_e2m1
-from .gemm import gemm
+from .gemm import _operation, gemm
 
 
 def _check_tensor(tensor: torch.Tensor, name: str, dtype: torch.dtype) -> None:
@@ -15,14 +15,18 @@ def _check_tensor(tensor: torch.Tensor, name: str, dtype: torch.dtype) -> None:
 class FP4Linear(nn.Module):
     """Snapshot a CPU float32 Linear with E2M1 weights and FP32 bias as initial C."""
 
-    def __init__(self, linear: nn.Linear, *, group_size: int, frac_bits: int):
+    def __init__(
+        self, linear: nn.Linear, *, group_size: int, frac_bits: int, architecture: str = "fda"
+    ):
         super().__init__()
+        _operation(architecture)
         _check_group_size(group_size)
         _check_frac_bits(frac_bits)
         _check_tensor(linear.weight, "weight", torch.float32)
         if linear.in_features == 0 or linear.out_features == 0:
             raise ValueError("in_features and out_features must be positive")
 
+        self.architecture = architecture
         self.group_size = group_size
         self.frac_bits = frac_bits
         self.in_features = linear.in_features
@@ -54,6 +58,9 @@ class FP4Linear(nn.Module):
         encoded_a = [[quantize_e2m1(value) for value in row] for row in rows]
         encoded_b = self.encoded_weight.T.tolist()
         c_bits = None if self.bias is None else [[float_to_bits(value) for value in self.bias.tolist()]] * len(rows)
-        bits = gemm(encoded_a, encoded_b, c_bits, group_size=self.group_size, frac_bits=self.frac_bits)
+        bits = gemm(
+            encoded_a, encoded_b, c_bits,
+            group_size=self.group_size, frac_bits=self.frac_bits, architecture=self.architecture,
+        )
         # Reinterpret the raw binary32 bits instead of converting through host floats.
         return torch.tensor(bits, dtype=torch.uint32, device="cpu").view(torch.float32).reshape(output_shape)
