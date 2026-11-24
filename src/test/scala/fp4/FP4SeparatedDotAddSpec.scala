@@ -124,7 +124,7 @@ object EmitSeparatedDotAddCheck extends App {
   for ((k, widths) <- widthsByK) {
     val name = s"SeparatedDotAddBank_K$k"
     val rtl = ChiselStage.emitSystemVerilog(new SeparatedDotAddBank(k, widths),
-      firtoolOpts = Array("-disable-all-randomization", "-strip-debug-info"))
+      firtoolOpts = Array("-disable-all-randomization", "-strip-debug-info", "-default-layer-specialization=enable"))
     val ports = (0 until k).flatMap(i => Seq(s"a_$i" -> 4, s"b_$i" -> 4)) ++
       Seq("c" -> 32) ++ widths.indices.map(i => s"y_$i" -> 32)
     val declarations = ports.map { case (port, width) => s"logic [${width - 1}:0] $port;" }
