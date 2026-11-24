@@ -2,10 +2,18 @@
 
 from collections.abc import Sequence
 
-from .fp4 import _check_bits, _check_frac_bits, _check_group_size, dot_add
+from .fp4 import _check_bits, _check_frac_bits, _check_group_size, dot_add, separated_dot_add
 
 
 Matrix = Sequence[Sequence[int]]
+_OPERATIONS = {"fda": dot_add, "sda": separated_dot_add}
+
+
+def _operation(architecture: str):
+    try:
+        return _OPERATIONS[architecture]
+    except KeyError:
+        raise ValueError("architecture must be 'fda' or 'sda'") from None
 
 
 def _shape(matrix: Matrix, name: str, width: int) -> tuple[int, int]:
@@ -27,12 +35,14 @@ def gemm(
     *,
     group_size: int,
     frac_bits: int,
+    architecture: str = "fda",
 ) -> list[list[int]]:
     """Compute D = AB + C on E2M1 codes, returning a matrix of binary32 bits.
 
     Process contiguous groups in increasing reduction order. The last group
     is zero-padded. Feed each rounded result back as C for the next group.
     """
+    operation = _operation(architecture)
     _check_group_size(group_size)
     _check_frac_bits(frac_bits)
     rows, reduction = _shape(a, "A", 4)
@@ -52,7 +62,7 @@ def gemm(
             acc = c_bits[row_index][column_index] if c_bits is not None else 0
             for start in range(0, reduction, group_size):
                 stop = start + group_size
-                acc = dot_add(padded_row[start:stop], b_column[start:stop], acc, frac_bits=frac_bits)
+                acc = operation(padded_row[start:stop], b_column[start:stop], acc, frac_bits=frac_bits)
             result_row.append(acc)
         output.append(result_row)
     return output

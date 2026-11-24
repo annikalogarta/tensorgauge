@@ -1,4 +1,4 @@
-"""Unscaled E2M1 fused dot-add with raw binary32 accumulator and result."""
+"""Unscaled E2M1 dot-add operations with raw binary32 C and result."""
 
 from bisect import bisect_left
 from collections.abc import Sequence
@@ -76,14 +76,21 @@ def _decode_c(bits: int) -> Dyadic:
     return coefficient, biased_exponent - 150 if biased_exponent else -149
 
 
+def _exceptional_c(bits: int) -> int | None:
+    if (bits & _INFINITY) == _INFINITY:
+        return _NAN if bits & _FRACTION else bits
+    return None
+
+
 def _terms(a: Sequence[int], b: Sequence[int], c_bits: int) -> tuple[list[Dyadic], int | None]:
     _check_group_size(len(a))
     if len(a) != len(b):
         raise ValueError("dot-add operand lengths must match")
     _check_bits(c_bits, 32, "C")
     terms = [(_half_units(x) * _half_units(y), -2) for x, y in zip(a, b)]
-    if (c_bits & _INFINITY) == _INFINITY:
-        return [], _NAN if c_bits & _FRACTION else c_bits
+    exceptional = _exceptional_c(c_bits)
+    if exceptional is not None:
+        return [], exceptional
     terms.append(_decode_c(c_bits))
     return [(coefficient, exponent) for coefficient, exponent in terms if coefficient], None
 
@@ -143,9 +150,22 @@ def exact_dot_add(a: Sequence[int], b: Sequence[int], c_bits: int = 0) -> int:
     terms, exceptional = _terms(a, b, c_bits)
     if exceptional is not None:
         return exceptional
+    return _sum_dyadics(terms)
+
+
+def _sum_dyadics(terms: Sequence[Dyadic]) -> int:
     if not terms:
         return 0
-
     unit_exponent = min(exponent for _, exponent in terms)
     result = sum(coefficient << (exponent - unit_exponent) for coefficient, exponent in terms)
     return _round_binary32(result, unit_exponent)
+
+
+def separated_dot_add(a: Sequence[int], b: Sequence[int], c_bits: int = 0, *, frac_bits: int) -> int:
+    """Round a product-only reduction to binary32, then add C with binary32 RNE."""
+    _check_bits(c_bits, 32, "C")
+    dot_bits = dot_add(a, b, frac_bits=frac_bits)
+    exceptional = _exceptional_c(c_bits)
+    if exceptional is not None:
+        return exceptional
+    return _sum_dyadics((_decode_c(dot_bits), _decode_c(c_bits)))
