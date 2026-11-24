@@ -1,8 +1,8 @@
 import csv
+import ctypes
 import os
 from pathlib import Path
 import random
-import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +10,7 @@ import torch
 from torch import nn
 
 from tensorgauge import cuda_fda
+from tensorgauge.fp4 import quantize_e2m1
 from tensorgauge.gemm import gemm
 from tensorgauge.torch_linear import FP4Linear
 
@@ -58,6 +59,15 @@ class CudaBackendTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "CUDA"):
                 FP4Linear(nn.Linear(1, 1), group_size=1, frac_bits=7, backend="cuda")
 
+    def test_tensor_quantizer_matches_scalar_on_both_sides_of_every_midpoint(self):
+        midpoints = torch.tensor([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0])
+        below = torch.nextafter(midpoints, torch.zeros_like(midpoints))
+        above = torch.nextafter(midpoints, torch.full_like(midpoints, float("inf")))
+        magnitudes = torch.cat((below, midpoints, above, torch.tensor([0.0, 1000.0])))
+        values = torch.stack((magnitudes, -magnitudes)).T
+        expected = [[quantize_e2m1(v) for v in row] for row in values.tolist()]
+        self.assertEqual(cuda_fda._quantize_tensor(values).tolist(), expected)
+
     def test_unsupported_precision_and_architecture_fail_explicitly(self):
         a = torch.zeros((1, 1), dtype=torch.uint8)
         for width in (-1, 56, 160):
@@ -69,21 +79,26 @@ class CudaBackendTest(unittest.TestCase):
             FP4Linear(nn.Linear(1, 1), group_size=1, frac_bits=7, backend="other")
 
 
-@unittest.skipUnless(os.environ.get("TENSORGAUGE_HOST_FDA_EXE"), "set TENSORGAUGE_HOST_FDA_EXE to run native arithmetic")
+@unittest.skipUnless(os.environ.get("TENSORGAUGE_HOST_FDA_LIB"), "set TENSORGAUGE_HOST_FDA_LIB to run native arithmetic")
 class NativeFdaTest(unittest.TestCase):
     def test_shared_native_arithmetic_matches_python_at_every_supported_width(self):
-        payload, expected = [], []
+        native = ctypes.CDLL(os.environ["TENSORGAUGE_HOST_FDA_LIB"]).test_fda_gemm
+        native.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(ctypes.c_uint8),
+            ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32),
+            ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int, ctypes.c_int,
+        ]
+        native.restype = None
         for a, b, c, k, p in cases(range(56)):
-            payload.extend((len(a), len(b[0]), len(b), k, p))
-            for matrix in (a, b, c):
-                payload.extend(value for row in matrix for value in row)
-            result = gemm(a, b, c, group_size=k, frac_bits=p)
-            expected.extend(value for row in result for value in row)
-        output = subprocess.run(
-            [os.environ["TENSORGAUGE_HOST_FDA_EXE"]],
-            input=" ".join(map(str, payload)), capture_output=True, text=True, check=True,
-        ).stdout
-        self.assertEqual([int(value) for value in output.split()], expected)
+            m, n, reduction = len(a), len(b[0]), len(b)
+            left = (ctypes.c_uint8 * (m * reduction))(*(value for row in a for value in row))
+            right = (ctypes.c_uint8 * (reduction * n))(*(value for row in b for value in row))
+            acc = (ctypes.c_uint32 * (m * n))(*(value for row in c for value in row))
+            output = (ctypes.c_uint32 * (m * n))()
+            native(left, right, acc, output, m, n, reduction, k, p)
+            expected = gemm(a, b, c, group_size=k, frac_bits=p)
+            with self.subTest(shape=(m, n, reduction), group_size=k, frac_bits=p):
+                self.assertEqual(list(output), [value for row in expected for value in row])
 
 
 @unittest.skipUnless(torch.cuda.is_available(), "CUDA device and CUDA-enabled PyTorch are required")
