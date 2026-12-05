@@ -4,10 +4,13 @@ import chisel3._
 import chisel3.util._
 
 private[fp4] object FP4DotAddLogic {
+  type Term = (UInt, Bool, SInt)
+  // The smallest nonzero scaled product can have leading exponent -256.
+  private val zeroLeadingExponent = -512
   /** Leading exponent of magnitude * 2^lsb; zero is ignored by max reduction. */
   def leading(magnitude: UInt, lsb: SInt): SInt = {
     val index = (magnitude.getWidth - 1).U - PriorityEncoder(Reverse(magnitude))
-    Mux(magnitude === 0.U, (-256).S(10.W),
+    Mux(magnitude === 0.U, zeroLeadingExponent.S(10.W),
       lsb.pad(10) + Cat(0.U(1.W), index).asSInt.pad(10))
   }
 
@@ -63,6 +66,32 @@ private[fp4] object FP4DotAddLogic {
     val subnormalBits = Cat(negative, 0.U(7.W), rounded(23, 0))
     Mux(magnitude === 0.U || rounded === 0.U, 0.U(32.W), Mux(normal, normalBits, subnormalBits))
   }
+
+  def product(a: UInt, b: UInt, exponent: SInt): Term = {
+    val value = FP4Logic.halfUnits(a) * FP4Logic.halfUnits(b)
+    val negative = value < 0.S
+    val magnitude = Mux(negative, -value, value).asUInt(7, 0)
+    (magnitude, negative, exponent)
+  }
+
+  def withAccumulator(products: Seq[Term], c: UInt, fracBits: Int, invalidScale: Bool): UInt = {
+    val cExponent = c(30, 23)
+    val cSignificand = Cat(cExponent =/= 0.U, c(22, 0))
+    val cLsb = Mux(cExponent === 0.U, (-149).S(10.W),
+      Cat(0.U(1.W), cExponent).asSInt.pad(10) - 150.S(10.W))
+    val terms = products :+ ((cSignificand, c(31), cLsb))
+    val maximum = terms.map { case (magnitude, _, lsb) => leading(magnitude, lsb) }
+      .reduce((x, y) => Mux(x > y, x, y))
+    val common = Mux(maximum === zeroLeadingExponent.S, 0.S(10.W), maximum)
+    val sumWidth = fracBits + 2 + log2Ceil(terms.size)
+    val sum = terms.map { case (magnitude, sign, lsb) =>
+      align(magnitude, sign, lsb, common, fracBits).pad(sumWidth)
+    }.reduce(_ + _)
+    val finite = pack(sum, common.pad(12) - fracBits.S(12.W))
+    val exceptionalC = cExponent === 255.U
+    val nan = invalidScale || (exceptionalC && c(22, 0).orR)
+    Mux(nan, "h7fc00000".U, Mux(exceptionalC, c, finite))
+  }
 }
 
 /** Unscaled E2M1 K-term fused dot-add with binary32 C/output.
@@ -81,25 +110,8 @@ class FP4DotAdd(val k: Int, val fracBits: Int) extends Module {
     val y = Output(UInt(32.W))
   })
 
-  val products = (0 until k).map { i =>
-    val product = FP4Logic.halfUnits(io.a(i)) * FP4Logic.halfUnits(io.b(i))
-    val sign = product < 0.S
-    val magnitude = Mux(sign, -product, product).asUInt(7, 0)
-    (magnitude, sign, (-2).S(10.W))
-  }
-  val cExponent = io.c(30, 23)
-  val cSignificand = Cat(cExponent =/= 0.U, io.c(22, 0))
-  val cLsb = Mux(cExponent === 0.U, (-149).S(10.W),
-    Cat(0.U(1.W), cExponent).asSInt.pad(10) - 150.S(10.W))
-  val terms = products :+ ((cSignificand, io.c(31), cLsb))
-  val maximum = terms.map { case (magnitude, _, lsb) => FP4DotAddLogic.leading(magnitude, lsb) }
-    .reduce((x, y) => Mux(x > y, x, y))
-  val common = Mux(maximum === (-256).S, 0.S(10.W), maximum)
-  val sumWidth = fracBits + 2 + log2Ceil(k + 1)
-  val sum = terms.map { case (magnitude, sign, lsb) =>
-    FP4DotAddLogic.align(magnitude, sign, lsb, common, fracBits).pad(sumWidth)
-  }.reduce(_ + _)
-  val finiteResult = FP4DotAddLogic.pack(sum, common.pad(12) - fracBits.S(12.W))
-  io.y := Mux(cExponent === 255.U,
-    Mux(io.c(22, 0) =/= 0.U, "h7fc00000".U, io.c), finiteResult)
+  val products = io.a.zip(io.b).map { case (a, b) =>
+    FP4DotAddLogic.product(a, b, (-2).S(10.W))
+  }.toSeq
+  io.y := FP4DotAddLogic.withAccumulator(products, io.c, fracBits, false.B)
 }

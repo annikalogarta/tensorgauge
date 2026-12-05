@@ -1,4 +1,7 @@
+import csv
 import math
+import os
+from pathlib import Path
 import unittest
 
 from tensorgauge import fp4, mxfp4
@@ -61,3 +64,23 @@ class MXFP4DotAddTest(unittest.TestCase):
         self.assertEqual(mxfp4.dot_add(block(255), block(127), 0x7F800000, frac_bits=0),
                          0x7FC00000)
         self.assertEqual(mxfp4.exact_dot_add(block(127), block(255)), 0x7FC00000)
+
+
+class MXFP4ScalaVectorsTest(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("TENSORGAUGE_MXFP4_VECTORS"), "export MXFP4 Scala vectors")
+    def test_scala_vectors_match_configured_and_exact_python_bits(self):
+        fixture = Path(os.environ["TENSORGAUGE_MXFP4_VECTORS"])
+        count = 0
+        with fixture.open(newline="", encoding="ascii") as file:
+            for row in csv.DictReader(file):
+                def decode(name):
+                    return mxfp4.MXFP4Block(tuple(int(code, 16) for code in row[name]),
+                                            int(row[f"scale_{name}"]))
+
+                a, b = decode("a"), decode("b")
+                c, p = int(row["c_bits"], 16), int(row["frac_bits"])
+                with self.subTest(case=row["case"], frac_bits=p):
+                    self.assertEqual(mxfp4.dot_add(a, b, c, frac_bits=p), int(row["result_bits"], 16))
+                    self.assertEqual(mxfp4.exact_dot_add(a, b, c), int(row["exact_bits"], 16))
+                count += 1
+        self.assertGreater(count, 0)
