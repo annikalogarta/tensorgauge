@@ -3,9 +3,9 @@
 import torch
 from torch import nn
 
-from . import cuda_fda
+from . import cuda_fda, mxfp4
 from .fp4 import _check_frac_bits, _check_group_size, float_to_bits, quantize_e2m1
-from .gemm import _operation, gemm
+from .gemm import _operation, gemm, mxfp4_gemm
 
 
 def _check_tensor(
@@ -16,15 +16,21 @@ def _check_tensor(
 
 
 class FP4Linear(nn.Module):
-    """Snapshot a CPU float32 Linear with E2M1 weights and FP32 bias as initial C."""
+    """Snapshot a CPU float32 Linear with E2M1 or MXFP4 weights and FP32 bias as initial C."""
 
     def __init__(
         self, linear: nn.Linear, *, group_size: int, frac_bits: int,
-        architecture: str = "fda", backend: str = "cpu",
+        architecture: str = "fda", backend: str = "cpu", operand_format: str = "e2m1",
     ):
         super().__init__()
         _operation(architecture)
         _check_group_size(group_size)
+        if operand_format not in ("e2m1", "mxfp4"):
+            raise ValueError("operand_format must be 'e2m1' or 'mxfp4'")
+        if operand_format == "mxfp4" and (
+            backend != "cpu" or architecture != "fda" or group_size != mxfp4.BLOCK_SIZE
+        ):
+            raise ValueError("MXFP4 requires CPU FDA with group size 32")
         if backend == "cuda":
             if architecture != "fda":
                 raise ValueError("CUDA supports FDA only")
@@ -38,6 +44,7 @@ class FP4Linear(nn.Module):
         if linear.in_features == 0 or linear.out_features == 0:
             raise ValueError("in_features and out_features must be positive")
 
+        self.operand_format = operand_format
         self.backend = backend
         self.architecture = architecture
         self.group_size = group_size
@@ -45,8 +52,17 @@ class FP4Linear(nn.Module):
         self.in_features = linear.in_features
         self.out_features = linear.out_features
 
-        weights = [[quantize_e2m1(value) for value in row] for row in linear.weight.detach().tolist()]
+        weight_rows = linear.weight.detach().tolist()
+        scales = None
+        if operand_format == "mxfp4":
+            blocks = [mxfp4.quantize_vector(row) for row in weight_rows]
+            weights = [[block.codes for block in row] for row in blocks]
+            scales = torch.tensor([[block.scale for block in row] for row in blocks],
+                                  dtype=torch.uint8, device="cpu")
+        else:
+            weights = [[quantize_e2m1(value) for value in row] for row in weight_rows]
         self.register_buffer("encoded_weight", torch.tensor(weights, dtype=torch.uint8, device="cpu"))
+        self.register_buffer("weight_scales", scales)
         bias = linear.bias
         if bias is not None:
             _check_tensor(bias, "bias", torch.float32)
@@ -81,12 +97,23 @@ class FP4Linear(nn.Module):
                 encoded_a, encoded_b, c, group_size=self.group_size, frac_bits=self.frac_bits,
             ).reshape(output_shape)
 
-        encoded_a = [[quantize_e2m1(value) for value in row] for row in rows.tolist()]
-        encoded_b = self.encoded_weight.T.tolist()
         c_bits = None if self.bias is None else [[float_to_bits(value) for value in self.bias.tolist()]] * len(rows)
-        bits = gemm(
-            encoded_a, encoded_b, c_bits,
-            group_size=self.group_size, frac_bits=self.frac_bits, architecture=self.architecture,
-        )
+        if self.operand_format == "mxfp4":
+            bits = self._mxfp4_bits(rows.tolist(), c_bits)
+        else:
+            encoded_a = [[quantize_e2m1(value) for value in row] for row in rows.tolist()]
+            encoded_b = self.encoded_weight.T.tolist()
+            bits = gemm(
+                encoded_a, encoded_b, c_bits,
+                group_size=self.group_size, frac_bits=self.frac_bits, architecture=self.architecture,
+            )
         # Reinterpret the raw binary32 bits instead of converting through host floats.
         return torch.tensor(bits, dtype=torch.uint32, device="cpu").view(torch.float32).reshape(output_shape)
+
+    def _mxfp4_bits(self, rows: list[list[float]], c_bits: list[list[int]] | None) -> list[list[int]]:
+        a_rows = [mxfp4.quantize_vector(row) for row in rows]
+        b_columns = [
+            [mxfp4.MXFP4Block(tuple(codes), scale) for codes, scale in zip(column, scales)]
+            for column, scales in zip(self.encoded_weight.tolist(), self.weight_scales.tolist())
+        ]
+        return mxfp4_gemm(a_rows, b_columns, c_bits, frac_bits=self.frac_bits)

@@ -47,6 +47,14 @@ def quantize_block(values: Sequence[float]) -> MXFP4Block:
     return MXFP4Block(codes + (0,) * (BLOCK_SIZE - len(codes)), exponent + SCALE_BIAS)
 
 
+def quantize_vector(values: Sequence[float]) -> tuple[MXFP4Block, ...]:
+    """Quantize consecutive independent blocks along one reduction vector."""
+    if not values:
+        raise ValueError("MXFP4 reduction vectors must be nonempty")
+    return tuple(quantize_block(values[start:start + BLOCK_SIZE])
+                 for start in range(0, len(values), BLOCK_SIZE))
+
+
 def decode_block(block: MXFP4Block) -> tuple[float, ...]:
     """Decode for host-side inspection. Arithmetic uses integer dyadics."""
     if block.scale == NAN_SCALE:

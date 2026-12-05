@@ -1,7 +1,9 @@
 """Grouped GEMM built from repeated FP4DotAdd operations."""
 
 from collections.abc import Sequence
+from functools import partial
 
+from . import mxfp4
 from .fp4 import _check_bits, _check_frac_bits, _check_group_size, dot_add, separated_dot_add
 
 
@@ -66,3 +68,40 @@ def gemm(
             result_row.append(acc)
         output.append(result_row)
     return output
+
+
+def mxfp4_gemm(
+    a_rows: Sequence[Sequence[mxfp4.MXFP4Block]],
+    b_columns: Sequence[Sequence[mxfp4.MXFP4Block]],
+    c_bits: Matrix | None = None,
+    *,
+    frac_bits: int | None,
+) -> list[list[int]]:
+    """Compute grouped MXFP4 FDA. A rows and B columns each hold ordered blocks.
+
+    With frac_bits=None, retain all terms within each block before the same
+    binary32 rounding and accumulator feedback used by the configured path.
+    """
+    operation = mxfp4.exact_dot_add
+    if frac_bits is not None:
+        _check_frac_bits(frac_bits)
+        operation = partial(mxfp4.dot_add, frac_bits=frac_bits)
+
+    if not a_rows or not a_rows[0] or not b_columns:
+        raise ValueError("MXFP4 GEMM requires nonempty rows and columns of blocks")
+    blocks = len(a_rows[0])
+    if any(len(vector) != blocks for matrix in (a_rows, b_columns) for vector in matrix):
+        raise ValueError("every MXFP4 row and column must have the same block count")
+    if c_bits is not None and _shape(c_bits, "C", 32) != (len(a_rows), len(b_columns)):
+        raise ValueError("C must match the output shape")
+
+    result = []
+    for i, row in enumerate(a_rows):
+        result_row = []
+        for j, column in enumerate(b_columns):
+            acc = c_bits[i][j] if c_bits is not None else 0
+            for a, b in zip(row, column):
+                acc = operation(a, b, acc)
+            result_row.append(acc)
+        result.append(result_row)
+    return result
