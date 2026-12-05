@@ -82,12 +82,14 @@ def _exceptional_c(bits: int) -> int | None:
     return None
 
 
-def _terms(a: Sequence[int], b: Sequence[int], c_bits: int) -> tuple[list[Dyadic], int | None]:
+def _terms(
+    a: Sequence[int], b: Sequence[int], c_bits: int, *, product_exponent: int = -2
+) -> tuple[list[Dyadic], int | None]:
     _check_group_size(len(a))
     if len(a) != len(b):
         raise ValueError("dot-add operand lengths must match")
     _check_bits(c_bits, 32, "C")
-    terms = [(_half_units(x) * _half_units(y), -2) for x, y in zip(a, b)]
+    terms = [(_half_units(x) * _half_units(y), product_exponent) for x, y in zip(a, b)]
     exceptional = _exceptional_c(c_bits)
     if exceptional is not None:
         return [], exceptional
@@ -131,6 +133,10 @@ def dot_add(a: Sequence[int], b: Sequence[int], c_bits: int = 0, *, frac_bits: i
     terms, exceptional = _terms(a, b, c_bits)
     if exceptional is not None:
         return exceptional
+    return _sum_aligned(terms, frac_bits)
+
+
+def _sum_aligned(terms: Sequence[Dyadic], frac_bits: int) -> int:
     if not terms:
         return 0
 
