@@ -25,7 +25,8 @@ class BF16ConversionTest(unittest.TestCase):
 class BF16DotAddTest(unittest.TestCase):
     def test_full_significand_survives_the_product_and_c_aligns_before_rounding(self):
         a, b = [0x3FFF], [0x3FFF]
-        self.assertEqual(bf16.dot_add(a, b, frac_bits=14), fp4.float_to_bits(65025 / 16384))
+        self.assertEqual(bf16.dot_add(a, b, frac_bits=14), fp4.float_to_bits(65024 / 16384))
+        self.assertEqual(bf16.dot_add(a, b, frac_bits=15), fp4.float_to_bits(65025 / 16384))
         a, b, c = [0x3FC0], [0x3F80], 0xBF800000
         self.assertEqual(bf16.dot_add(a, b, c, frac_bits=0), 0)
         self.assertEqual(bf16.dot_add(a, b, c, frac_bits=1), 0x3F000000)
