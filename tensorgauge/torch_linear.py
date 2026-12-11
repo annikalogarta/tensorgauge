@@ -1,11 +1,13 @@
-"""Forward-only PyTorch Linear replacement backed by grouped FP4 GEMM."""
+"""Forward-only PyTorch Linear replacement backed by low-precision grouped GEMM."""
 
 import torch
 from torch import nn
 
-from . import cuda_fda, mxfp4
+from . import bf16, cuda_fda, mxfp4
 from .fp4 import _check_frac_bits, _check_group_size, float_to_bits, quantize_e2m1
-from .gemm import _operation, gemm, mxfp4_gemm
+from .gemm import _operation, bf16_gemm, gemm, mxfp4_gemm
+
+_UNSCALED_QUANTIZERS = {"e2m1": quantize_e2m1, "bf16": bf16.quantize_bf16}
 
 
 def _check_tensor(
@@ -16,7 +18,7 @@ def _check_tensor(
 
 
 class FP4Linear(nn.Module):
-    """Snapshot a CPU float32 Linear with E2M1 or MXFP4 weights and FP32 bias as initial C."""
+    """Snapshot a CPU float32 Linear with E2M1, MXFP4, or BF16 operands and FP32 bias as initial C."""
 
     def __init__(
         self, linear: nn.Linear, *, group_size: int, frac_bits: int,
@@ -25,12 +27,14 @@ class FP4Linear(nn.Module):
         super().__init__()
         _operation(architecture)
         _check_group_size(group_size)
-        if operand_format not in ("e2m1", "mxfp4"):
-            raise ValueError("operand_format must be 'e2m1' or 'mxfp4'")
+        if operand_format not in ("e2m1", "mxfp4", "bf16"):
+            raise ValueError("operand_format must be 'e2m1', 'mxfp4', or 'bf16'")
         if operand_format == "mxfp4" and (
             backend != "cpu" or architecture != "fda" or group_size != mxfp4.BLOCK_SIZE
         ):
             raise ValueError("MXFP4 requires CPU FDA with group size 32")
+        if operand_format == "bf16" and (backend != "cpu" or architecture != "fda"):
+            raise ValueError("BF16 requires CPU FDA")
         if backend == "cuda":
             if architecture != "fda":
                 raise ValueError("CUDA supports FDA only")
@@ -60,8 +64,9 @@ class FP4Linear(nn.Module):
             scales = torch.tensor([[block.scale for block in row] for row in blocks],
                                   dtype=torch.uint8, device="cpu")
         else:
-            weights = [[quantize_e2m1(value) for value in row] for row in weight_rows]
-        self.register_buffer("encoded_weight", torch.tensor(weights, dtype=torch.uint8, device="cpu"))
+            quantize = _UNSCALED_QUANTIZERS[operand_format]
+            weights = [[quantize(value) for value in row] for row in weight_rows]
+        self.register_buffer("encoded_weight", torch.tensor(weights, dtype=self._code_dtype, device="cpu"))
         self.register_buffer("weight_scales", scales)
         bias = linear.bias
         if bias is not None:
@@ -69,9 +74,13 @@ class FP4Linear(nn.Module):
             bias = bias.detach().clone()
         self.register_buffer("bias", bias)
 
+    @property
+    def _code_dtype(self) -> torch.dtype:
+        return torch.int32 if self.operand_format == "bf16" else torch.uint8
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         _check_tensor(x, "input", torch.float32, self.backend)
-        _check_tensor(self.encoded_weight, "encoded weight", torch.uint8, self.backend)
+        _check_tensor(self.encoded_weight, "encoded weight", self._code_dtype, self.backend)
         if self.bias is not None:
             _check_tensor(self.bias, "bias", torch.float32, self.backend)
         if x.device != self.encoded_weight.device or (self.bias is not None and x.device != self.bias.device):
@@ -101,12 +110,14 @@ class FP4Linear(nn.Module):
         if self.operand_format == "mxfp4":
             bits = self._mxfp4_bits(rows.tolist(), c_bits)
         else:
-            encoded_a = [[quantize_e2m1(value) for value in row] for row in rows.tolist()]
+            quantize = _UNSCALED_QUANTIZERS[self.operand_format]
+            encoded_a = [[quantize(value) for value in row] for row in rows.tolist()]
             encoded_b = self.encoded_weight.T.tolist()
-            bits = gemm(
-                encoded_a, encoded_b, c_bits,
-                group_size=self.group_size, frac_bits=self.frac_bits, architecture=self.architecture,
-            )
+            options = {"group_size": self.group_size, "frac_bits": self.frac_bits}
+            if self.operand_format == "bf16":
+                bits = bf16_gemm(encoded_a, encoded_b, c_bits, **options)
+            else:
+                bits = gemm(encoded_a, encoded_b, c_bits, architecture=self.architecture, **options)
         # Reinterpret the raw binary32 bits instead of converting through host floats.
         return torch.tensor(bits, dtype=torch.uint32, device="cpu").view(torch.float32).reshape(output_shape)
 

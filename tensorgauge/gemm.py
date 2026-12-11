@@ -1,9 +1,9 @@
-"""Grouped GEMM built from repeated FP4DotAdd operations."""
+"""Grouped GEMM built from repeated dot-add operations."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from functools import partial
 
-from . import mxfp4
+from . import bf16, mxfp4
 from .fp4 import _check_bits, _check_frac_bits, _check_group_size, dot_add, separated_dot_add
 
 
@@ -47,8 +47,40 @@ def gemm(
     operation = _operation(architecture)
     _check_group_size(group_size)
     _check_frac_bits(frac_bits)
-    rows, reduction = _shape(a, "A", 4)
-    b_rows, columns = _shape(b, "B", 4)
+    return _grouped_gemm(a, b, c_bits, group_size, 4, partial(operation, frac_bits=frac_bits))
+
+
+def bf16_gemm(
+    a: Matrix,
+    b: Matrix,
+    c_bits: Matrix | None = None,
+    *,
+    group_size: int,
+    frac_bits: int | None,
+) -> list[list[int]]:
+    """Compute grouped BF16 FDA with binary32 C/output.
+
+    frac_bits=None keeps exact terms within each group and uses the same
+    binary32 rounding and feedback between groups.
+    """
+    _check_group_size(group_size)
+    operation = bf16.exact_dot_add
+    if frac_bits is not None:
+        _check_frac_bits(frac_bits)
+        operation = partial(bf16.dot_add, frac_bits=frac_bits)
+    return _grouped_gemm(a, b, c_bits, group_size, 16, operation)
+
+
+def _grouped_gemm(
+    a: Matrix,
+    b: Matrix,
+    c_bits: Matrix | None,
+    group_size: int,
+    operand_bits: int,
+    operation: Callable[[Sequence[int], Sequence[int], int], int],
+) -> list[list[int]]:
+    rows, reduction = _shape(a, "A", operand_bits)
+    b_rows, columns = _shape(b, "B", operand_bits)
     if reduction != b_rows:
         raise ValueError("A columns must equal B rows")
     if c_bits is not None and _shape(c_bits, "C", 32) != (rows, columns):
@@ -64,7 +96,7 @@ def gemm(
             acc = c_bits[row_index][column_index] if c_bits is not None else 0
             for start in range(0, reduction, group_size):
                 stop = start + group_size
-                acc = operation(padded_row[start:stop], b_column[start:stop], acc, frac_bits=frac_bits)
+                acc = operation(padded_row[start:stop], b_column[start:stop], acc)
             result_row.append(acc)
         output.append(result_row)
     return output
