@@ -24,5 +24,5 @@ class MXFP4DotAdd(val fracBits: Int) extends Module {
     FP4DotAddLogic.product(a, b, productExponent)
   }.toSeq
   val nanScale = io.scaleA.andR || io.scaleB.andR
-  io.y := FP4DotAddLogic.withAccumulator(products, io.c, fracBits, nanScale)
+  io.y := DotAddReduction.withAccumulator(products, io.c, fracBits, nanScale)
 }

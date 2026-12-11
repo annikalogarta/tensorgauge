@@ -51,7 +51,7 @@ private[fp4] object SeparatedAccumulator {
     val c = Cat(0.U(2.W), shiftRightJam(cSignificand, common - cExponent)).asSInt
     val sum = Mux(dotBits(31), -dot, dot) + Mux(cBits(31), -c, c)
     val exponent = Cat(0.U(1.W), common).asSInt.pad(12) - 153.S
-    val finite = FP4DotAddLogic.pack(sum, exponent)
+    val finite = DotAddReduction.pack(sum, exponent)
     Mux(cBits(30, 23) === 255.U,
       Mux(cBits(22, 0).orR, "h7fc00000".U, cBits), finite)
   }

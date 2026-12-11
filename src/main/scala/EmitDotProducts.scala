@@ -33,6 +33,7 @@ object EmitDotProducts extends App {
     emit(s"FP4SeparatedDotAdd_K${k}_F$p", new FP4SeparatedDotAdd(k, p))
   }
   Seq(0, 7, 24, 160).foreach(p => emit(s"MXFP4DotAdd_K32_F$p", new MXFP4DotAdd(p)))
+  Seq(0, 7, 24, 160).foreach(p => emit(s"BF16DotAdd_K16_F$p", new BF16DotAdd(16, p)))
   Seq((1, 1, 1), (2, 2, 3), (2, 3, 4)).foreach { case (m, n, k) =>
     emit(s"FP4Gemm_M${m}_N${n}_K$k", new FP4Gemm(m, n, k))
   }
