@@ -1,3 +1,5 @@
+import csv
+import os
 import unittest
 
 from tensorgauge import bf16, fp4
@@ -71,3 +73,21 @@ class BF16DotAddTest(unittest.TestCase):
         for a, b, c, p in cases:
             with self.assertRaises(ValueError):
                 bf16.dot_add(a, b, c, frac_bits=p)
+
+
+class BF16ScalaVectorsTest(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("TENSORGAUGE_BF16_VECTORS"), "set TENSORGAUGE_BF16_VECTORS to the Scala CSV")
+    def test_scala_vectors_agree_with_python(self):
+        cases = 0
+        with open(os.environ["TENSORGAUGE_BF16_VECTORS"], encoding="utf-8", newline="") as file:
+            for row in csv.DictReader(file):
+                a = [int(code, 16) for code in row["a"].split()]
+                b = [int(code, 16) for code in row["b"].split()]
+                c = int(row["c_bits"], 16)
+                k, frac_bits = int(row["k"]), int(row["frac_bits"])
+                with self.subTest(case=row["case"], k=k, frac_bits=frac_bits):
+                    self.assertEqual((len(a), len(b)), (k, k))
+                    self.assertEqual(bf16.dot_add(a, b, c, frac_bits=frac_bits), int(row["result_bits"], 16))
+                    self.assertEqual(bf16.exact_dot_add(a, b, c), int(row["exact_bits"], 16))
+                cases += 1
+        self.assertGreater(cases, 0)
